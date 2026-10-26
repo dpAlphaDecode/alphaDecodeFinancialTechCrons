@@ -170,6 +170,46 @@ def missing_year_periods_for_symbol(
     return missing
 
 
+def backfill_symbol(
+    db,
+    symbol_id: int,
+    symbol: str,
+    exchange: str,
+    client: GDFLClient,
+    rejected_symbols: dict[str, list[str]],
+    json_dir: str | None = None,
+) -> tuple[int, int, bool]:
+    """
+    Fetches+stores missing historical financials/detailed-metrics for one
+    symbol -- same logic as main()'s loop, factored out so it's shared by
+    the CLI below and scheduler/jobs.py's run_update_symbols (which calls
+    this inline, in the same job/db session, for every brand-new symbol
+    fetch_bhavcopy_symbols.run() just inserted).
+
+    Commits once. Returns (written_financials, written_detailed, skipped):
+    skipped=True means every (statement, year, period) combo was already
+    present in both `financials` and the matching detailed table, so no
+    API call was made.
+    """
+    year_periods_by_statement = missing_year_periods_for_symbol(db, symbol_id)
+    if not any(year_periods_by_statement.values()):
+        return 0, 0, True
+
+    data = fetch_historical_financials(
+        symbol, exchange=exchange, client=client, year_periods_by_statement=year_periods_by_statement
+    )
+
+    if json_dir:
+        os.makedirs(json_dir, exist_ok=True)
+        with open(os.path.join(json_dir, f"{symbol}.json"), "w") as f:
+            json.dump(data, f, indent=2)
+
+    written_financials = store_financials_for_symbol(db, symbol_id, symbol, data, rejected_symbols)
+    written_detailed = store_detailed_financials_for_symbol(db, symbol_id, symbol, data, rejected_symbols)
+    db.commit()
+    return written_financials, written_detailed, False
+
+
 def prompt_start_index(default_index: int) -> int:
     prompt = f"Start from which index? [default: {default_index}]: "
     try:
@@ -227,7 +267,15 @@ def main():
 
         total = len(targets)
 
-        progress = load_progress()
+        # The saved progress file tracks position in the *default* (full DB)
+        # symbol list from a previous unscoped run. Applying it when
+        # --symbols restricts to a small explicit list is wrong -- a large
+        # leftover last_index from that prior full run, clamped to this
+        # short list's length, silently starts at/near the end and skips
+        # almost everything (bit us for real: 13 of 14 explicitly-requested
+        # symbols got skipped this way). An explicit --symbols list always
+        # starts at 1 unless --start-index overrides it.
+        progress = {} if args.symbols else load_progress()
         default_start_index = progress.get("last_index", 0) + 1 if progress else 1
         default_start_index = min(default_start_index, total) if total else 1
 
@@ -249,6 +297,15 @@ def main():
         if args.json_dir:
             os.makedirs(args.json_dir, exist_ok=True)
 
+        # Resume-progress tracking only makes sense for the default (full DB)
+        # symbol list -- see the --symbols guard on `progress` above. Saving
+        # it for an explicitly-scoped run would otherwise corrupt the
+        # resume position for the *next* unscoped run.
+        if args.symbols:
+            record_progress = lambda idx, sym: None  # noqa: E731
+        else:
+            record_progress = lambda idx, sym: save_progress(idx, total, sym)  # noqa: E731
+
         client = GDFLClient()
         rejected_symbols: dict[str, list[str]] = {}
         for idx, (symbol, exchange, symbol_id) in enumerate(targets, start=start_index):
@@ -256,32 +313,20 @@ def main():
 
             if symbol_id is None:
                 rejected_symbols.setdefault(symbol, []).append("symbol not found in `symbols` table, skipped")
-                save_progress(idx, total, symbol)
+                record_progress(idx, symbol)
                 continue
 
-            year_periods_by_statement = missing_year_periods_for_symbol(db, symbol_id)
-            if not any(year_periods_by_statement.values()):
+            written_financials, written_detailed, skipped = backfill_symbol(
+                db, symbol_id, symbol, exchange, client, rejected_symbols, json_dir=args.json_dir
+            )
+            record_progress(idx, symbol)
+            if skipped:
                 logger.info("already have every metric for this symbol's date range, skipping API call")
-                save_progress(idx, total, symbol)
-                continue
-
-            data = fetch_historical_financials(
-                symbol, exchange=exchange, client=client, year_periods_by_statement=year_periods_by_statement
-            )
-
-            if args.json_dir:
-                out_path = os.path.join(args.json_dir, f"{symbol}.json")
-                with open(out_path, "w") as f:
-                    json.dump(data, f, indent=2)
-
-            written_financials = store_financials_for_symbol(db, symbol_id, symbol, data, rejected_symbols)
-            written_detailed = store_detailed_financials_for_symbol(db, symbol_id, symbol, data, rejected_symbols)
-            db.commit()
-            save_progress(idx, total, symbol)
-            logger.info(
-                "stored/updated %s financials row(s), %s detailed metric row(s)",
-                written_financials, written_detailed,
-            )
+            else:
+                logger.info(
+                    "stored/updated %s financials row(s), %s detailed metric row(s)",
+                    written_financials, written_detailed,
+                )
 
             if args.sleep and idx < total:
                 time.sleep(args.sleep)

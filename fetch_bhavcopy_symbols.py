@@ -199,7 +199,9 @@ def upsert_symbols(db, records: list[dict], dry_run: bool = False) -> tuple[dict
     also applying sector/industry classification, so both land in a single
     transaction. Returns (stats, touched_rows), where touched_rows is every
     Symbol row matched or inserted (excluding skipped conflicts) -- the set
-    run() then runs through GetSectoralClassification.
+    run() then runs through GetSectoralClassification. `stats["new_symbols"]`
+    is set (post-flush, so ids are populated) to [(id, symbol), ...] for
+    every brand-new row inserted this call.
     """
     by_symbol, by_isin = load_existing_symbols(db)
     stats = {
@@ -214,6 +216,7 @@ def upsert_symbols(db, records: list[dict], dry_run: bool = False) -> tuple[dict
         "conflicts": 0,
     }
     touched_rows: list[Symbol] = []
+    new_rows: list[Symbol] = []
     prefix = "[DRY RUN] " if dry_run else ""
 
     for rec in records:
@@ -317,6 +320,7 @@ def upsert_symbols(db, records: list[dict], dry_run: bool = False) -> tuple[dict
             by_isin[isin] = new_row
         stats["inserted"] += 1
         touched_rows.append(new_row)
+        new_rows.append(new_row)
         logger.info("%snew symbol %r (isin=%r): would insert", prefix, symbol, isin)
 
     # Flush renames/inserts above to the DB BEFORE running the stale-symbol
@@ -327,6 +331,11 @@ def upsert_symbols(db, records: list[dict], dry_run: bool = False) -> tuple[dict
     # wrongly match as "not in this fetch" and have final_status cleared
     # right back out -- even though it demonstrably *was* just matched.
     db.flush()
+
+    # Exposed so callers (e.g. scheduler/jobs.py's run_update_symbols) can
+    # immediately backfill historical financials for brand-new symbols
+    # without a second query -- ids are only available post-flush.
+    stats["new_symbols"] = [(row.id, row.symbol) for row in new_rows]
 
     # Scoped to ALL symbols rows, not just exchange=EXCHANGE ones -- an NSE
     # row whose symbol/isin doesn't show up in this BSE fetch either gets

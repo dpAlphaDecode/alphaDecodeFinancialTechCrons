@@ -4,13 +4,16 @@ Flow) for every symbol in the `symbols` DB table from GDFL's Fundamental
 Data REST API (see gdfl/client.py -- GetFinancialResults).
 
 Fetches exactly the (FY-start year, period) combos in
-STATEMENT_YEAR_PERIODS, which vary by statement type -- currently covering
-FY2021-22 through the 1st quarter of FY2026-27: ProfitLoss fetches the full
-year (M12) plus all four quarters for every FY from 2021-22 through 2025-26,
-then FY2026-27 QJ (Q1) only; BalanceSheet and CashFlow fetch just the full
-year (M12) for every FY from 2021-22 through 2025-26, then FY2026-27 QJ (Q1)
-only. GDFL's `year` param is the FY-start calendar year (e.g. year=2025 means
-FY2025-2026, April-March).
+STATEMENT_YEAR_PERIODS, built by build_statement_year_periods() and
+recomputed fresh every time this module loads (every cron tick) -- see the
+comment above that function. It always spans FY2021-22 through whichever
+quarter of the *current* FY has most recently ended, with no manual yearly
+edit required: ProfitLoss fetches the full year (M12) plus all four
+quarters for every FY strictly before the current one, then every elapsed
+quarter of the current FY; BalanceSheet and CashFlow fetch just the full
+year (M12) for past FYs, then the single latest-elapsed quarter of the
+current FY. GDFL's `year` param is the FY-start calendar year (e.g.
+year=2025 means FY2025-2026, April-March).
 
 For each statement/year/period this fetches both Consolidated and Standalone
 filings; when mapping to headline metrics, Consolidated takes priority and
@@ -34,7 +37,7 @@ from dotenv import load_dotenv
 
 from db.models.symbol import Symbol
 from db.session import SessionLocal
-from financial_metrics import extract_metrics_with_priority, fy_year_and_quarter, resolve_period_date, store_financials
+from financial_metrics import extract_metrics, fy_year_and_quarter, resolve_period_date, store_financials
 from gdfl import GDFLAPIError, GDFLClient
 from logging_setup import configure_logging
 
@@ -49,26 +52,18 @@ FULL_YEAR_PERIOD = "M12"
 DEFAULT_EXCHANGE = "BSE"
 
 # Restrict historical fetches to exactly these (FY-start year, period)
-# combos, per statement type -- FY2021-22 through the 1st quarter of
-# FY2026-27. ProfitLoss covers the full year (M12) plus all four quarters
-# for every FY from 2021-22 through 2025-26, then FY2026-27 QJ (Q1) only;
-# BalanceSheet and CashFlow only cover the full year (M12) for every FY from
-# 2021-22 through 2025-26, then FY2026-27 QJ (Q1) only, since those don't
-# need quarterly tracking the way P&L does. Widen a statement type's list or
-# pass an explicit `year_periods_by_statement=` to fetch_historical_financials()
-# to cover more.
+# combos, per statement type -- FY2021-22 through whichever quarter of the
+# CURRENT FY has most recently ended, recomputed from today's date every
+# time this module is imported (i.e. every cron tick -- each scheduler run
+# is a fresh process) so this never needs a manual yearly edit. ProfitLoss
+# covers the full year (M12) plus all four quarters for every FY strictly
+# before the current one, then every quarter of the current FY that's
+# already ended; BalanceSheet and CashFlow only cover the full year (M12)
+# for past FYs, then just the single latest-ended quarter of the current FY
+# (they don't need quarterly tracking the way P&L does). Widen a statement
+# type's list or pass an explicit `year_periods_by_statement=` to
+# fetch_historical_financials() to cover more.
 HISTORICAL_START_YEAR = 2021  # FY2021-22
-LAST_FULL_YEAR = 2025  # FY2025-26 -- the last FY with a full year filed
-CURRENT_YEAR = 2026  # FY2026-27 -- only Q1 (QJ) filed so far
-_FULL_YEARS = range(HISTORICAL_START_YEAR, LAST_FULL_YEAR + 1)
-
-STATEMENT_YEAR_PERIODS: dict[str, list[tuple[int, str]]] = {
-    "ProfitLoss": [
-        (year, period) for year in _FULL_YEARS for period in (FULL_YEAR_PERIOD, *TRAILING_YEAR_PERIODS)
-    ] + [(CURRENT_YEAR, "QJ")],
-    "BalanceSheet": [(year, FULL_YEAR_PERIOD) for year in _FULL_YEARS] + [(CURRENT_YEAR, "QJ")],
-    "CashFlow": [(year, FULL_YEAR_PERIOD) for year in _FULL_YEARS] + [(CURRENT_YEAR, "QJ")],
-}
 
 # GDFL quarter code -> Indian financial quarter label stored in `financials.period`.
 QUARTER_LABELS = {"QJ": "Q1", "QS": "Q2", "QD": "Q3", "QM": "Q4"}
@@ -82,6 +77,38 @@ def current_fy_year(today: _dt.date | None = None) -> int:
     """
     today = today or _dt.date.today()
     return today.year if today.month >= 4 else today.year - 1
+
+
+def _elapsed_quarters(fy_start_year: int, today: _dt.date) -> tuple[str, ...]:
+    """Which of TRAILING_YEAR_PERIODS (QJ/QS/QD/QM) have already ended, as of `today`, for the FY starting `fy_start_year`."""
+    quarter_ends = {
+        "QJ": _dt.date(fy_start_year, 6, 30),
+        "QS": _dt.date(fy_start_year, 9, 30),
+        "QD": _dt.date(fy_start_year, 12, 31),
+        "QM": _dt.date(fy_start_year + 1, 3, 31),
+    }
+    return tuple(period for period in TRAILING_YEAR_PERIODS if today > quarter_ends[period])
+
+
+def build_statement_year_periods(today: _dt.date | None = None) -> dict[str, list[tuple[int, str]]]:
+    """Computes STATEMENT_YEAR_PERIODS fresh for `today` (default: date.today()) -- see module docstring/comment above."""
+    today = today or _dt.date.today()
+    current_year = current_fy_year(today)
+    full_years = range(HISTORICAL_START_YEAR, current_year)  # every FY strictly before the current one
+    current_year_elapsed = _elapsed_quarters(current_year, today)
+    current_year_latest = current_year_elapsed[-1] if current_year_elapsed else "QJ"
+
+    return {
+        "ProfitLoss": (
+            [(year, period) for year in full_years for period in (FULL_YEAR_PERIOD, *TRAILING_YEAR_PERIODS)]
+            + [(current_year, period) for period in current_year_elapsed]
+        ),
+        "BalanceSheet": [(year, FULL_YEAR_PERIOD) for year in full_years] + [(current_year, current_year_latest)],
+        "CashFlow": [(year, FULL_YEAR_PERIOD) for year in full_years] + [(current_year, current_year_latest)],
+    }
+
+
+STATEMENT_YEAR_PERIODS: dict[str, list[tuple[int, str]]] = build_statement_year_periods()
 
 
 def fetch_historical_financials(
@@ -140,8 +167,9 @@ def store_financials_for_symbol(
 ) -> int:
     """
     Upserts every headline metric found across all statement types/years/
-    periods for one symbol into the `financials` table only, preferring
-    each metric's Consolidated value and falling back to Standalone.
+    periods for one symbol into the `financials` table, storing Consolidated
+    and Standalone as separate rows (per metric/date) whenever both natures
+    are present in a filing, instead of merging them down to one winner.
     """
     written = 0
     for stmt_type, by_year in data.items():
@@ -154,33 +182,36 @@ def store_financials_for_symbol(
                 if not consolidated_items and not standalone_items:
                     continue
 
-                metrics, sources = extract_metrics_with_priority(
-                    consolidated_items, standalone_items, symbol, rejected_symbols
-                )
-                if not metrics:
-                    continue
+                for nature, items in (("Consolidated", consolidated_items), ("Standalone", standalone_items)):
+                    if not items:
+                        continue
 
-                date = resolve_period_date(consolidated_items, standalone_items)
-                if date is None:
-                    rejected_symbols.setdefault(symbol, []).append(
-                        f"no DateOfEndOfReportingPeriod/DateOfEndOfFinancialYear for {stmt_type} {year} {period}"
+                    metrics = extract_metrics(items, symbol, rejected_symbols)
+                    if not metrics:
+                        continue
+
+                    date = resolve_period_date(items, None)
+                    if date is None:
+                        rejected_symbols.setdefault(symbol, []).append(
+                            f"no DateOfEndOfReportingPeriod/DateOfEndOfFinancialYear for {stmt_type} {year} {period} {nature}"
+                        )
+                        continue
+
+                    sources = {metric_name: nature for metric_name in metrics}
+                    is_annual = period == FULL_YEAR_PERIOD
+                    frequency = "annual" if is_annual else "quarterly"
+                    fy_year, quarter = fy_year_and_quarter(date)
+                    stored_period = "" if is_annual else quarter
+                    written += store_financials(
+                        db,
+                        symbol_id,
+                        metrics,
+                        sources,
+                        date,
+                        frequency=frequency,
+                        period=stored_period,
+                        year=fy_year,
                     )
-                    continue
-
-                is_annual = period == FULL_YEAR_PERIOD
-                frequency = "annual" if is_annual else "quarterly"
-                fy_year, quarter = fy_year_and_quarter(date)
-                stored_period = "" if is_annual else quarter
-                written += store_financials(
-                    db,
-                    symbol_id,
-                    metrics,
-                    sources,
-                    date,
-                    frequency=frequency,
-                    period=stored_period,
-                    year=fy_year,
-                )
     return written
 
 

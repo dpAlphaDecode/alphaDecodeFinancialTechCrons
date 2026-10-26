@@ -15,7 +15,10 @@ import fetch_bhavcopy_symbols
 import fetch_price_snapshots
 import fetch_results_calendar
 import fetch_todays_financials_and_stock_details as ftfasd
+from fetch_historical_financials import DEFAULT_EXCHANGE
+from fetch_historical_financials_and_stock_details import backfill_symbol
 from fetch_results_calendar import IST
+from gdfl import GDFLClient
 
 
 def _today_ist() -> _dt.date:
@@ -23,7 +26,34 @@ def _today_ist() -> _dt.date:
 
 
 def run_update_symbols(db: Session) -> tuple[str, dict]:
+    """
+    Upserts `symbols`, then -- for any brand-new symbol this run just
+    inserted (stats["new_symbols"], set by fetch_bhavcopy_symbols.upsert_symbols())
+    -- immediately backfills its historical financials/pnl/balance_sheet/
+    cashflow (FY2021-22 through the currently active FY quarter, same range
+    every other historical fetch uses) inline, in this same job/db session.
+    """
     stats = fetch_bhavcopy_symbols.run(db=db)
+
+    new_symbols = stats.get("new_symbols") or []
+    if new_symbols:
+        client = GDFLClient()
+        rejected_symbols: dict[str, list[str]] = {}
+        backfilled, financials_written, detailed_written = 0, 0, 0
+        for symbol_id, symbol in new_symbols:
+            written_financials, written_detailed, skipped = backfill_symbol(
+                db, symbol_id, symbol, DEFAULT_EXCHANGE, client, rejected_symbols
+            )
+            if not skipped:
+                backfilled += 1
+                financials_written += written_financials
+                detailed_written += written_detailed
+        stats["new_symbols_backfilled"] = backfilled
+        stats["backfill_financials_written"] = financials_written
+        stats["backfill_detailed_written"] = detailed_written
+        if rejected_symbols:
+            stats["backfill_rejected"] = rejected_symbols
+
     return "success", stats
 
 
