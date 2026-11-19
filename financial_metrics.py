@@ -305,26 +305,28 @@ def store_financials(
 ) -> int:
     """
     Upserts the given metrics into the `financials` table, one row per
-    metric, keyed on (symbol_id, metric_name, date) -- frequency/period/
-    report_type/year are overwritten to this run's values on an existing
-    match. `report_type` per row is taken from `sources` (Consolidated or
-    Standalone, whichever the value was actually resolved from). Returns
-    the number of rows written.
+    (metric, report_type), keyed on (symbol_id, metric_name, date,
+    report_type) -- frequency/period/year are overwritten to this run's
+    values on an existing match. `report_type` per row is taken from
+    `sources` (Consolidated or Standalone, whichever the value was actually
+    resolved from); including it in the key lets a Consolidated row and a
+    Standalone row coexist for the same metric/date instead of one
+    overwriting the other. Returns the number of rows written.
     """
     written = 0
     for metric_name, value in metrics.items():
+        report_type = sources.get(metric_name)
         row = (
             db.query(Financial)
-            .filter_by(symbol_id=symbol_id, metric_name=metric_name, date=date)
+            .filter_by(symbol_id=symbol_id, metric_name=metric_name, date=date, report_type=report_type)
             .first()
         )
         if row is None:
-            row = Financial(symbol_id=symbol_id, date=date, metric_name=metric_name)
+            row = Financial(symbol_id=symbol_id, date=date, metric_name=metric_name, report_type=report_type)
             db.add(row)
         row.metric_value = value
         row.frequency = frequency
         row.period = period
-        row.report_type = sources.get(metric_name)
         row.year = year
         written += 1
     # Flush so a later store_financials() call in the same session/commit

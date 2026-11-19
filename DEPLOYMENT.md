@@ -113,7 +113,7 @@ Only move to cron once this works end to end.
 ## 8. Crontab
 
 The 5 default jobs are spread across specific times in the day (16:15,
-16:20, 16:35, 23:30, 08:30 IST) — `scheduler/runner.py` is designed to be
+16:20, 17:00, 23:30, 08:30 IST) — `scheduler/runner.py` is designed to be
 ticked every few minutes and only acts on jobs whose `run_time` has passed
 and haven't run yet today. Every 5 minutes is a good balance of promptness
 vs. load:

@@ -45,7 +45,7 @@ DEFAULT_JOBS = [
     dict(
         job_key="update_ohlcv",
         description="Fetch daily EOD OHLCV into `price_snapshots`.",
-        run_time=_dt.time(16, 35),
+        run_time=_dt.time(17, 0),
         depends_on_job_key="update_financial_calendar",
     ),
     dict(

@@ -1,5 +1,5 @@
 from sqlalchemy import Column, Integer, Date, Numeric, BigInteger, DateTime, String, func
-from app.db.base import Base
+from db.base import Base
 
 class PriceSnapshotIndex(Base):
     __tablename__ = "price_snapshots_index"

@@ -347,36 +347,47 @@ def store_detailed_financials_for_symbol(
                     )
                     continue
 
-                metrics, sources = extract_detailed_metrics(consolidated_items, standalone_items, sector_mapping)
-                if not metrics:
-                    continue
+                # Process each nature independently (rather than merging down
+                # to one Consolidated-priority winner per metric) so both
+                # Standalone and Consolidated land as their own rows when
+                # both are present in the filing.
+                for nature, items in (("Consolidated", consolidated_items), ("Standalone", standalone_items)):
+                    if not items:
+                        continue
 
-                date = resolve_period_date(consolidated_items, standalone_items)
-                if date is None:
-                    rejected_symbols.setdefault(symbol, []).append(
-                        f"no DateOfEndOfReportingPeriod/DateOfEndOfFinancialYear for {stmt_type} {year} {period}"
-                    )
-                    continue
+                    if nature == "Consolidated":
+                        metrics, sources = extract_detailed_metrics(items, None, sector_mapping)
+                    else:
+                        metrics, sources = extract_detailed_metrics(None, items, sector_mapping)
+                    if not metrics:
+                        continue
 
-                is_annual = period == FULL_YEAR_PERIOD
-                frequency = "annual" if is_annual else "quarterly"
-                fy_year, quarter = fy_year_and_quarter(date)
-                stored_period = "" if is_annual else quarter
+                    date = resolve_period_date(items, None)
+                    if date is None:
+                        rejected_symbols.setdefault(symbol, []).append(
+                            f"no DateOfEndOfReportingPeriod/DateOfEndOfFinancialYear for {stmt_type} {year} {period} {nature}"
+                        )
+                        continue
 
-                for metric_name, value in metrics.items():
-                    upsert_detailed_metric(
-                        db,
-                        model,
-                        symbol_id=symbol_id,
-                        statement_type=sources[metric_name],
-                        date=date,
-                        frequency=frequency,
-                        period=stored_period,
-                        metric_name=metric_name,
-                        metric_value=value,
-                        year=fy_year,
-                    )
-                    written += 1
+                    is_annual = period == FULL_YEAR_PERIOD
+                    frequency = "annual" if is_annual else "quarterly"
+                    fy_year, quarter = fy_year_and_quarter(date)
+                    stored_period = "" if is_annual else quarter
+
+                    for metric_name, value in metrics.items():
+                        upsert_detailed_metric(
+                            db,
+                            model,
+                            symbol_id=symbol_id,
+                            statement_type=sources[metric_name],
+                            date=date,
+                            frequency=frequency,
+                            period=stored_period,
+                            metric_name=metric_name,
+                            metric_value=value,
+                            year=fy_year,
+                        )
+                        written += 1
     return written
 
 

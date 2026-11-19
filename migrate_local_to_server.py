@@ -169,7 +169,11 @@ def migrate_symbols(local_db: Session, server_db: Session, dry_run: bool) -> tup
 
 
 def migrate_financials(local_db: Session, server_db: Session, symbol_id_map: dict[int, int], chunk_size: int, dry_run: bool) -> dict:
-    """Match key: (metric_name, date, symbol_id, frequency, period) -- as specified for this migration."""
+    """Match key: (metric_name, date, symbol_id, frequency, period, report_type) -- report_type is
+    included because the same (metric_name, date, symbol_id, frequency, period) combination can
+    legitimately exist twice, once per report_type (Standalone vs Consolidated); without report_type
+    in the key, one report_type's row on the server made the other report_type's row look
+    "already present" and it silently never got migrated."""
     stats = {"checked": 0, "inserted": 0, "skipped_existing": 0}
     prefix = "[DRY RUN] " if dry_run else ""
     local_ids = list(symbol_id_map.keys())
@@ -179,9 +183,9 @@ def migrate_financials(local_db: Session, server_db: Session, symbol_id_map: dic
 
         local_rows = local_db.query(Financial).filter(Financial.symbol_id.in_(local_batch)).all()
         existing_keys = {
-            (sid, metric_name, date, frequency, period)
-            for sid, metric_name, date, frequency, period in server_db.query(
-                Financial.symbol_id, Financial.metric_name, Financial.date, Financial.frequency, Financial.period
+            (sid, metric_name, date, frequency, period, (report_type or "").strip().lower())
+            for sid, metric_name, date, frequency, period, report_type in server_db.query(
+                Financial.symbol_id, Financial.metric_name, Financial.date, Financial.frequency, Financial.period, Financial.report_type
             ).filter(Financial.symbol_id.in_(server_batch)).all()
         }
 
@@ -189,7 +193,7 @@ def migrate_financials(local_db: Session, server_db: Session, symbol_id_map: dic
         for row in local_rows:
             stats["checked"] += 1
             server_symbol_id = symbol_id_map[row.symbol_id]
-            key = (server_symbol_id, row.metric_name, row.date, row.frequency, row.period)
+            key = (server_symbol_id, row.metric_name, row.date, row.frequency, row.period, (row.report_type or "").strip().lower())
             if key in existing_keys:
                 stats["skipped_existing"] += 1
                 continue

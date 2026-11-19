@@ -12,7 +12,7 @@ import os
 from sqlalchemy.orm import Session
 
 import fetch_bhavcopy_symbols
-import fetch_price_snapshots
+import fetch_latest_price_snapshots
 import fetch_results_calendar
 import fetch_todays_financials_and_stock_details as ftfasd
 from fetch_historical_financials import DEFAULT_EXCHANGE
@@ -63,14 +63,18 @@ def run_update_financial_calendar(db: Session) -> tuple[str, dict]:
 
 
 def run_update_ohlcv(db: Session) -> tuple[str, dict]:
+    """
+    Incremental: fetches only each symbol's gap since its latest stored
+    `price_snapshots` row (through yesterday, IST), instead of re-fetching a
+    fixed trailing window for every symbol on every run -- see
+    fetch_latest_price_snapshots.py's module docstring.
+    """
     api_key = os.environ["GDFL_ACCESS_KEY"]
-    stats = fetch_price_snapshots.run_snapshot_scraper(
+    stats = fetch_latest_price_snapshots.run_incremental_update(
         status="ACCEPTED",
-        id_start=None,
-        id_end=None,
+        exchange=fetch_latest_price_snapshots.DEFAULT_EXCHANGE,
         limit=None,
-        days=fetch_price_snapshots.DEFAULT_DAYS,
-        exchange=fetch_price_snapshots.DEFAULT_EXCHANGE,
+        sleep=0.0,
         api_key=api_key,
         db=db,
     )

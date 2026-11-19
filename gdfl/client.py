@@ -17,7 +17,6 @@ self-service signup endpoint.
 """
 from __future__ import annotations
 
-import collections
 import datetime as _dt
 import json
 import logging
@@ -65,12 +64,24 @@ def _is_hourly_rate_limit_response(text: str) -> bool:
     try:
         json.loads(text)
     except (ValueError, TypeError):
-        return True
-    return False
+        pass
+    else:
+        return False
+    # format=Csv responses never parse as JSON either, so the check above
+    # doesn't protect them -- confirmed in practice with MCX (Multi
+    # Commodity Exchange of India *Limited*, with "trading hours" in its
+    # description), whose genuine CSV data false-triggered this on every
+    # retry. Real GDFL CSV payloads always start with the "Label," header
+    # row; a true rate-limit response never does.
+    if lowered.lstrip().startswith("label,"):
+        return False
+    return True
 
 
-def _seconds_until_next_hour(buffer_seconds: float = 5.0) -> float:
-    """Seconds (in IST) until the next clock-hour boundary, plus a small buffer for clock skew."""
+def _seconds_until_next_hour(buffer_seconds: float = 300.0) -> float:
+    """Seconds (in IST) until the next clock-hour boundary, plus a buffer -- GDFL's quota
+    has been observed to clear a few minutes after the hour, not exactly on it, so a
+    too-short buffer just re-triggers the rate limit on the retry."""
     now = _dt.datetime.now(IST)
     next_hour = (now + _dt.timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
     return max((next_hour - now).total_seconds(), 0.0) + buffer_seconds
@@ -80,28 +91,43 @@ _DateLike = str | _dt.date
 
 
 class _RateLimiter:
-    """Sliding-window limiter: blocks until fewer than `max_calls` requests have gone out in the trailing `period` seconds."""
+    """Fixed clock-hour window limiter: blocks until fewer than `max_calls` requests
+    have gone out since the start of the current IST clock hour, mirroring GDFL's
+    own server-side hourly cap reset (see IST comment above) instead of a rolling
+    window tied to whenever calls happen to have been made."""
 
-    def __init__(self, max_calls: int, period: float):
+    def __init__(self, max_calls: int):
         self.max_calls = max_calls
-        self.period = period
-        self._calls: collections.deque[float] = collections.deque()
+        self._window: _dt.datetime | None = None
+        self._count = 0
         self._lock = threading.Lock()
 
-    def _prune(self, now: float) -> None:
-        while self._calls and now - self._calls[0] >= self.period:
-            self._calls.popleft()
+    @staticmethod
+    def _current_hour(now: _dt.datetime) -> _dt.datetime:
+        return now.replace(minute=0, second=0, microsecond=0)
 
     def acquire(self) -> None:
         with self._lock:
-            now = time.monotonic()
-            self._prune(now)
-            if len(self._calls) >= self.max_calls:
-                sleep_for = self.period - (now - self._calls[0])
-                if sleep_for > 0:
-                    time.sleep(sleep_for)
-                self._prune(time.monotonic())
-            self._calls.append(time.monotonic())
+            now = _dt.datetime.now(IST)
+            hour = self._current_hour(now)
+            if self._window != hour:
+                self._window = hour
+                self._count = 0
+            if self._count >= self.max_calls:
+                sleep_for = _seconds_until_next_hour()
+                resume_at = (now + _dt.timedelta(seconds=sleep_for)).strftime("%H:%M:%S IST")
+                # Unlike the hourly-cap-hit path in _get(), hitting this
+                # self-throttle is routine, not exceptional -- but with
+                # zero logging it's indistinguishable from a hang, so log
+                # it even though it's expected.
+                logger.info(
+                    "Self-throttling to stay under the %d calls/hour cap; sleeping %.0fs until %s.",
+                    self.max_calls, sleep_for, resume_at,
+                )
+                time.sleep(sleep_for)
+                self._window = self._current_hour(_dt.datetime.now(IST))
+                self._count = 0
+            self._count += 1
 
 
 def _fmt_date(value: _DateLike) -> str:
@@ -154,7 +180,7 @@ class GDFLClient:
         # GDFL enforces a 5400 requests/hour cap on this key; pass
         # rate_limit_per_hour=None to disable (e.g. in tests with a mocked session).
         self._rate_limiter = (
-            _RateLimiter(max_calls=rate_limit_per_hour, period=3600.0)
+            _RateLimiter(max_calls=rate_limit_per_hour)
             if rate_limit_per_hour
             else None
         )

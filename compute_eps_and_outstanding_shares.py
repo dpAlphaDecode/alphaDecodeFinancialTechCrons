@@ -16,7 +16,13 @@ touched):
     else:
         eps = (net_profit / 1e7) / face_value; outstanding_shares = equity / face_value
 
-Never overwrites: for a given (symbol_id, date), if a row for
+Computed independently per report_type: Consolidated EPS/Outstanding come
+only from that same date's Consolidated Equity/Face Value/Net Profit, and
+Standalone from that same date's Standalone figures -- the two never mix
+inputs, and one nature already having a row for a date never blocks the
+other nature's row for that same date.
+
+Never overwrites: for a given (symbol_id, date, report_type), if a row for
 "Earning Per Share" (respectively "Outstanding Share") already exists in
 `financials` -- regardless of its value -- that one is left alone; only a
 genuinely missing one gets inserted. The two metrics are checked
@@ -87,14 +93,17 @@ def load_source_groups(db) -> dict[tuple, dict[str, Decimal]]:
     return grouped
 
 
-def load_existing_targets(db) -> set[tuple[int, object, str]]:
-    """{(symbol_id, date, metric_name)} already present for EPS/Outstanding Share, quarterly -- never overwritten."""
+def load_existing_targets(db) -> set[tuple[int, object, str, str]]:
+    """{(symbol_id, date, report_type, metric_name)} already present for EPS/Outstanding Share, quarterly --
+    never overwritten. report_type is part of the key so a Consolidated row for a given date never blocks
+    (or gets confused with) the Standalone row for that same date, and vice versa -- each nature is computed
+    strictly from its own Equity/Face Value/Net Profit and stored under its own report_type."""
     rows = (
-        db.query(Financial.symbol_id, Financial.date, Financial.metric_name)
+        db.query(Financial.symbol_id, Financial.date, Financial.report_type, Financial.metric_name)
         .filter(Financial.frequency == FREQUENCY, Financial.metric_name.in_((EPS_METRIC, OUTSTANDING_METRIC)))
         .all()
     )
-    return {(r.symbol_id, r.date, r.metric_name) for r in rows}
+    return {(r.symbol_id, r.date, r.report_type, r.metric_name) for r in rows}
 
 
 def run(dry_run: bool = True, db=None) -> dict:
@@ -121,7 +130,7 @@ def run(dry_run: bool = True, db=None) -> dict:
                 (EPS_METRIC, eps, "eps_inserted", "eps_skipped_existing"),
                 (OUTSTANDING_METRIC, outstanding, "outstanding_inserted", "outstanding_skipped_existing"),
             ):
-                if (symbol_id, date, metric_name) in existing_targets:
+                if (symbol_id, date, report_type, metric_name) in existing_targets:
                     stats[stat_skipped] += 1
                     continue
 
@@ -143,7 +152,7 @@ def run(dry_run: bool = True, db=None) -> dict:
                             report_type=report_type,
                         )
                     )
-                    existing_targets.add((symbol_id, date, metric_name))
+                    existing_targets.add((symbol_id, date, report_type, metric_name))
                 stats[stat_inserted] += 1
 
         if dry_run:

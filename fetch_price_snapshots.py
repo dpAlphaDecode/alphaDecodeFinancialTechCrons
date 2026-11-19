@@ -85,11 +85,11 @@ def fetch_history(symbol_code: str, exchange: str, days: int, api_key: str) -> l
         return []
 
 
-def insert_price_snapshots(symbol_id: int, ohlc: list[dict], db: Session) -> int:
-    # Fetch all existing dates for this symbol
+def insert_price_snapshots(symbol_id: int, ohlc: list[dict], db: Session, model=PriceSnapshot) -> int:
+    # Fetch all existing dates for this symbol (in the target table)
     existing_dates = set(
-        r[0] for r in db.query(PriceSnapshot.date)
-                        .filter(PriceSnapshot.symbol_id == symbol_id)
+        r[0] for r in db.query(model.date)
+                        .filter(model.symbol_id == symbol_id)
                         .all()
     )
     to_insert = []
@@ -97,7 +97,7 @@ def insert_price_snapshots(symbol_id: int, ohlc: list[dict], db: Session) -> int
         d = datetime.utcfromtimestamp(row["LASTTRADETIME"] // 1000).date()
         if d in existing_dates:
             continue
-        to_insert.append(PriceSnapshot(
+        to_insert.append(model(
             symbol_id=symbol_id,
             date=d,
             open_price=row.get("OPEN"),
