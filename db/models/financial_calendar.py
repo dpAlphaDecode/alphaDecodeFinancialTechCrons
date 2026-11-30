@@ -1,5 +1,5 @@
 from sqlalchemy import (
-    Column, Integer, String, Date, DateTime, func, ForeignKey, UniqueConstraint, Index
+    Column, Integer, String, Date, DateTime, Boolean, func, ForeignKey, UniqueConstraint, Index
 )
 from db.base import Base
 
@@ -20,6 +20,12 @@ class FinancialCalendar(Base):
     # job knows exactly which combos still need fetching.
     fetched_at = Column(DateTime(timezone=True), nullable=True)
     fetch_status = Column(String, nullable=True)  # success / failed
+
+    # True once fetch_status has landed "success" for this row -- i.e. the
+    # financials/balance_sheet/pnl/cashflow fetch for this combo has actually
+    # completed and been stored. Kept separate from fetch_status (which also
+    # tracks "failed") so downstream consumers can filter on completion alone.
+    is_data_complete = Column(Boolean, nullable=False, server_default="false", default=False)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

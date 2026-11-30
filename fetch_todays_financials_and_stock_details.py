@@ -84,6 +84,7 @@ def _mark_calendar_fetched(db, symbol_id: int, run_date: _dt.date, data: dict) -
                 for row in rows:
                     row.fetched_at = now
                     row.fetch_status = status
+                    row.is_data_complete = status == "success"
 
 
 def run(

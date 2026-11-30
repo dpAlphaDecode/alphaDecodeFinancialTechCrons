@@ -71,6 +71,10 @@ def add_financial_calendar_columns() -> None:
     with engine.begin() as conn:
         conn.execute(text("ALTER TABLE financial_calendar ADD COLUMN IF NOT EXISTS fetched_at TIMESTAMPTZ"))
         conn.execute(text("ALTER TABLE financial_calendar ADD COLUMN IF NOT EXISTS fetch_status VARCHAR"))
+        conn.execute(text(
+            "ALTER TABLE financial_calendar ADD COLUMN IF NOT EXISTS is_data_complete "
+            "BOOLEAN NOT NULL DEFAULT FALSE"
+        ))
 
 
 def seed_jobs() -> None:

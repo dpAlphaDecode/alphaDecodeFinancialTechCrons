@@ -46,11 +46,10 @@ from db.models.financial_calendar import FinancialCalendar
 from db.models.symbol import Symbol
 from db.session import SessionLocal
 from fetch_historical_financials import (
+    ALLOWED_PERIODS,
     DEFAULT_EXCHANGE,
-    FULL_YEAR_PERIOD,
     NATURES_OF_REPORT,
     STATEMENT_TYPES,
-    TRAILING_YEAR_PERIODS,
     store_financials_for_symbol,
 )
 from fetch_results_calendar import IST
@@ -60,11 +59,6 @@ from logging_setup import configure_logging
 load_dotenv()
 
 logger = logging.getLogger(__name__)
-
-# The only results_period values this pipeline fetches/stores -- the four
-# standard quarters plus the full year. Anything else (e.g. M6 semi-annual
-# filings) is skipped; see module docstring.
-ALLOWED_PERIODS = set(TRAILING_YEAR_PERIODS) | {FULL_YEAR_PERIOD}
 
 
 def resolve_run_date(cli_date: str | None) -> _dt.date:

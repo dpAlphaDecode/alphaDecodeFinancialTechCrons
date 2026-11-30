@@ -51,6 +51,16 @@ TRAILING_YEAR_PERIODS = ("QJ", "QS", "QD", "QM")  # the four quarters
 FULL_YEAR_PERIOD = "M12"
 DEFAULT_EXCHANGE = "BSE"
 
+# The only results_period values this whole pipeline fetches/stores -- the
+# four standard quarters plus the full year. GDFL also has M6/M9 (semi-annual
+# filers) and, outside STATEMENT_TYPES, results_type values FR/
+# RelatedPartyTransactions -- neither is understood by the `financials`/
+# detailed-table mappings, so nothing in this codebase fetches, stores, or
+# keeps them (fetch_results_calendar.py filters both out of `financial_calendar`
+# itself; fetch_todays_financials.py's ALLOWED_PERIODS/STATEMENT_TYPES checks
+# are now a defensive no-op kept for any pre-existing calendar rows).
+ALLOWED_PERIODS = set(TRAILING_YEAR_PERIODS) | {FULL_YEAR_PERIOD}
+
 # Restrict historical fetches to exactly these (FY-start year, period)
 # combos, per statement type -- FY2021-22 through whichever quarter of the
 # CURRENT FY has most recently ended, recomputed from today's date every

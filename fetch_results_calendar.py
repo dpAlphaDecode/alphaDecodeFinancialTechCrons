@@ -37,7 +37,7 @@ from dotenv import load_dotenv
 from db.models.financial_calendar import FinancialCalendar
 from db.models.symbol import Symbol
 from db.session import SessionLocal
-from fetch_historical_financials import current_fy_year
+from fetch_historical_financials import ALLOWED_PERIODS, STATEMENT_TYPES, current_fy_year
 from gdfl import GDFLAPIError, GDFLClient
 from logging_setup import configure_logging
 
@@ -104,6 +104,14 @@ def store_results_calendar(
     filing combo available for that company's FY via GetFinancialResultsItems
     and upserts one `financial_calendar` row per combo. Returns (rows
     written, unmatched/skipped entries).
+
+    Combos outside STATEMENT_TYPES (ProfitLoss/BalanceSheet/CashFlow -- e.g.
+    FR, RelatedPartyTransactions) or ALLOWED_PERIODS (the four standard
+    quarters plus M12 -- e.g. M6/M9 semi-annual filers) are skipped rather
+    than stored: nothing downstream understands them (see
+    fetch_todays_financials.py's module docstring), so keeping them out of
+    `financial_calendar` in the first place avoids an ever-growing pile of
+    rows that can never be marked fetched.
     """
     isins = {e["ISIN"] for e in entries if e.get("ISIN")}
     symbol_id_by_isin = {
@@ -112,6 +120,8 @@ def store_results_calendar(
 
     written = 0
     unmatched = []
+    skipped_types: set[str] = set()
+    skipped_periods: set[str] = set()
     items_cache: dict[tuple[str, int], list[dict]] = {}
     for entry in entries:
         isin = entry.get("ISIN")
@@ -139,6 +149,14 @@ def store_results_calendar(
             results_type = item.get("ResultsType")
             results_period = item.get("ResultPeriod")
             nature_of_report = item.get("NatureOfReport")
+
+            if results_type not in STATEMENT_TYPES:
+                skipped_types.add(results_type)
+                continue
+            if results_period not in ALLOWED_PERIODS:
+                skipped_periods.add(results_period)
+                continue
+
             row = (
                 db.query(FinancialCalendar)
                 .filter_by(
@@ -162,6 +180,11 @@ def store_results_calendar(
             row.result_year = item.get("Year")
             db.flush()
             written += 1
+
+    if skipped_types:
+        logger.warning("skipping GetFinancialResultsItems rows with unsupported ResultsType: %s", sorted(skipped_types))
+    if skipped_periods:
+        logger.warning("skipping GetFinancialResultsItems rows with unsupported ResultPeriod: %s", sorted(skipped_periods))
     return written, unmatched
 
 
