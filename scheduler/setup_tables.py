@@ -35,31 +35,44 @@ DEFAULT_JOBS = [
         description="Upsert `symbols` from GDFL GetInstruments.",
         run_time=_dt.time(16, 15),
         depends_on_job_key=None,
+        notify_on_success=False,
     ),
     dict(
         job_key="update_financial_calendar",
         description="Upsert `financial_calendar` from GDFL GetResultsCalendar.",
         run_time=_dt.time(16, 20),
         depends_on_job_key="update_symbols",
+        notify_on_success=False,
     ),
     dict(
         job_key="update_ohlcv",
         description="Fetch daily EOD OHLCV into `price_snapshots`.",
         run_time=_dt.time(17, 0),
         depends_on_job_key="update_financial_calendar",
+        notify_on_success=False,
     ),
     dict(
         job_key="fetch_financials_same_day",
         description="Fetch financial statements due today per `financial_calendar`.",
-        run_time=_dt.time(23, 30),
+        run_time=_dt.time(22, 0),
         depends_on_job_key=None,
+        notify_on_success=False,
     ),
     dict(
         job_key="fetch_financials_retry",
         description="Retry yesterday's financial_calendar combos not yet fetched.",
         run_time=_dt.time(8, 30),
         depends_on_job_key=None,
+        notify_on_success=False,
     ),
+    # update_ratings_and_history is NOT seeded here: it runs on
+    # alphadecode_backend's own instance/crontab (a separate Lightsail
+    # instance with no shared filesystem with this project) via
+    # app/rating/nightly_job.py, which seeds and updates its own row in
+    # this same `scheduled_jobs` table (shared Postgres DB) and sends the
+    # one daily summary email itself. notify_on_success=False above on
+    # every job in this list is what keeps this instance quiet so that
+    # email is the only one that goes out.
 ]
 
 
@@ -89,6 +102,7 @@ def seed_jobs() -> None:
                 row.run_time = defaults["run_time"]
                 row.depends_on_job_key = defaults["depends_on_job_key"]
                 row.description = defaults["description"]
+                row.notify_on_success = defaults["notify_on_success"]
                 logger.info("updated %s", defaults["job_key"])
         db.commit()
     finally:

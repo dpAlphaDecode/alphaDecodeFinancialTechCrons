@@ -78,6 +78,27 @@ def _is_hourly_rate_limit_response(text: str) -> bool:
     return True
 
 
+# GDFL occasionally responds with this (plain-text, non-JSON) while it's
+# mid-reauth against its own upstream feed -- e.g. "Authentication request
+# received. Try request data in next moment." Unlike the hourly cap above,
+# this clears in seconds, not at the next clock hour, so it gets its own
+# short-backoff retry instead of _seconds_until_next_hour().
+MAX_AUTH_RETRY_RETRIES = 5
+AUTH_RETRY_WAIT_SECONDS = 5.0
+
+
+def _is_auth_retry_response(text: str) -> bool:
+    lowered = (text or "").lower()
+    if "authentication request received" not in lowered:
+        return False
+    try:
+        json.loads(text)
+    except (ValueError, TypeError):
+        return True
+    else:
+        return False
+
+
 def _seconds_until_next_hour(buffer_seconds: float = 300.0) -> float:
     """Seconds (in IST) until the next clock-hour boundary, plus a buffer -- GDFL's quota
     has been observed to clear a few minutes after the hour, not exactly on it, so a
@@ -188,7 +209,13 @@ class GDFLClient:
     # ------------------------------------------------------------------
     # core request plumbing
     # ------------------------------------------------------------------
-    def _get(self, path: str, params: dict, _retries_left: int = MAX_RATE_LIMIT_RETRIES) -> dict | str:
+    def _get(
+        self,
+        path: str,
+        params: dict,
+        _retries_left: int = MAX_RATE_LIMIT_RETRIES,
+        _auth_retries_left: int = MAX_AUTH_RETRY_RETRIES,
+    ) -> dict | str:
         if self._rate_limiter is not None:
             self._rate_limiter.acquire()
 
@@ -220,7 +247,28 @@ class GDFLClient:
                 path, resp.text.strip()[:200], wait_seconds, resume_at,
             )
             time.sleep(wait_seconds)
-            return self._get(path, params, _retries_left=_retries_left - 1)
+            return self._get(
+                path, params, _retries_left=_retries_left - 1, _auth_retries_left=_auth_retries_left,
+            )
+
+        if _is_auth_retry_response(resp.text):
+            if _auth_retries_left <= 0:
+                raise GDFLAPIError(
+                    f"GDFL still reports 'authentication request received' for {path} after "
+                    f"{MAX_AUTH_RETRY_RETRIES} retr{'y' if MAX_AUTH_RETRY_RETRIES == 1 else 'ies'}: "
+                    f"{resp.text[:500]}",
+                    status_code=resp.status_code,
+                    payload=resp.text,
+                )
+            logger.warning(
+                "GDFL auth-in-progress response on %s (%r); sleeping %.0fs before retrying (%d retr%s left).",
+                path, resp.text.strip()[:200], AUTH_RETRY_WAIT_SECONDS, _auth_retries_left,
+                "y" if _auth_retries_left == 1 else "ies",
+            )
+            time.sleep(AUTH_RETRY_WAIT_SECONDS)
+            return self._get(
+                path, params, _retries_left=_retries_left, _auth_retries_left=_auth_retries_left - 1,
+            )
 
         if resp.status_code != 200:
             raise GDFLAPIError(

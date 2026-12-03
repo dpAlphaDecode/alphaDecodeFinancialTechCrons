@@ -112,6 +112,19 @@ DEFAULT_OUTPUT = "bhavcopy_symbols.xlsx"
 # BSE Equity group/series codes to keep.
 TARGET_SERIES = ["A", "B", "T", "Z", "ZP", "X", "XT", "P"]
 
+# symbol_ids confirmed to have zero real GDFL price history (see
+# docs/symbols_no_price_data_bse.txt) -- manually marked final_status=""
+# (inactive) outside this script's normal accept/clear logic. Left
+# untouched here regardless of BSE feed presence, so this script doesn't
+# silently re-accept them on the next run.
+MANUALLY_INACTIVE_SYMBOL_IDS = {
+    47, 6172, 6200, 6632, 6207, 6210, 6634, 7368, 5204, 6250,
+    6271, 5346, 5028, 5431, 6353, 6357, 5511, 4648, 5602, 4997,
+    6398, 6400, 6441, 6457, 7259, 6656, 6475, 6487, 6513, 6665,
+    6522, 6527, 6547, 6015, 6672, 6673, 6563, 6577, 6579, 6581,
+    6583, 6604, 6610, 6623, 6679, 6680, 6681, 6626,
+}
+
 # Output column order -- the `symbols` table columns this script can populate.
 OUTPUT_COLUMNS = ["symbol", "name", "exchange", "isin", "series", "high_52_week", "low_52_week"]
 
@@ -260,7 +273,7 @@ def upsert_symbols(db, records: list[dict], dry_run: bool = False) -> tuple[dict
                 row_by_isin.series = rec_series
                 stats["series_updated"] += 1
 
-            if row_by_isin.final_status != "ACCEPTED":
+            if row_by_isin.final_status != "ACCEPTED" and row_by_isin.id not in MANUALLY_INACTIVE_SYMBOL_IDS:
                 changes.append(f"final_status {row_by_isin.final_status!r} -> 'ACCEPTED'")
                 row_by_isin.final_status = "ACCEPTED"
                 stats["final_status_updated"] += 1
@@ -287,7 +300,7 @@ def upsert_symbols(db, records: list[dict], dry_run: bool = False) -> tuple[dict
                 row_by_symbol.series = rec_series
                 stats["series_updated"] += 1
 
-            if row_by_symbol.final_status != "ACCEPTED":
+            if row_by_symbol.final_status != "ACCEPTED" and row_by_symbol.id not in MANUALLY_INACTIVE_SYMBOL_IDS:
                 changes.append(f"final_status {row_by_symbol.final_status!r} -> 'ACCEPTED'")
                 row_by_symbol.final_status = "ACCEPTED"
                 stats["final_status_updated"] += 1
