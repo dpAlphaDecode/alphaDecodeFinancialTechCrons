@@ -52,6 +52,13 @@ DEFAULT_JOBS = [
         notify_on_success=False,
     ),
     dict(
+        job_key="update_index_valuations",
+        description="Fetch daily P/E, P/B, Div Yield for BSE+NSE indices into `index_valuations`.",
+        run_time=_dt.time(17, 45),
+        depends_on_job_key=None,
+        notify_on_success=False,
+    ),
+    dict(
         job_key="fetch_financials_same_day",
         description="Fetch financial statements due today per `financial_calendar`.",
         run_time=_dt.time(22, 0),

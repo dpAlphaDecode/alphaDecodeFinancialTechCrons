@@ -12,6 +12,7 @@ import os
 from sqlalchemy.orm import Session
 
 import fetch_bhavcopy_symbols
+import fetch_index_valuations
 import fetch_latest_price_snapshots
 import fetch_results_calendar
 import fetch_todays_financials_and_stock_details as ftfasd
@@ -82,6 +83,18 @@ def run_update_ohlcv(db: Session) -> tuple[str, dict]:
     return status, stats
 
 
+def run_update_index_valuations(db: Session) -> tuple[str, dict]:
+    """Fetches yesterday's P/E, P/B, Div Yield into `index_valuations` for
+    both BSE and NSE indices (see fetch_index_valuations.py). A missing
+    day (holiday) on one exchange doesn't block the other.
+    """
+    yesterday = _today_ist() - _dt.timedelta(days=1)
+    stats = {}
+    for exchange in ("BSE", "NSE"):
+        stats[exchange] = fetch_index_valuations.run(db, exchange, yesterday, yesterday)
+    return "success", stats
+
+
 def run_fetch_financials_same_day(db: Session) -> tuple[str, dict]:
     summary = ftfasd.run(db, run_date=_today_ist())
     status = "success" if summary["symbols_processed"] else "no_data_due"
@@ -99,6 +112,7 @@ JOB_FUNCTIONS = {
     "update_symbols": run_update_symbols,
     "update_financial_calendar": run_update_financial_calendar,
     "update_ohlcv": run_update_ohlcv,
+    "update_index_valuations": run_update_index_valuations,
     "fetch_financials_same_day": run_fetch_financials_same_day,
     "fetch_financials_retry": run_fetch_financials_retry,
 }
