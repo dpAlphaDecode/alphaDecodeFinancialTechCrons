@@ -66,8 +66,9 @@ def run_update_financial_calendar(db: Session) -> tuple[str, dict]:
 def run_update_ohlcv(db: Session) -> tuple[str, dict]:
     """
     Incremental: fetches only each symbol's gap since its latest stored
-    `price_snapshots` row (through yesterday, IST), instead of re-fetching a
-    fixed trailing window for every symbol on every run -- see
+    `price_snapshots` row (through today, IST -- including today's own EOD
+    bar once GDFL has published it), instead of re-fetching a fixed trailing
+    window for every symbol on every run -- see
     fetch_latest_price_snapshots.py's module docstring.
     """
     api_key = os.environ["GDFL_ACCESS_KEY"]

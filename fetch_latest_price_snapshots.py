@@ -2,14 +2,18 @@
 Incremental OHLCV updater: for every symbol, finds the latest `date` already
 stored in the target table (`price_snapshots` or `price_snapshots_new`,
 pick with --table), then fetches just the missing days -- from the day
-after that latest date through yesterday (today-1, IST) -- via GDFL's
-GetHistory REST endpoint. A symbol with no rows yet in that table falls
-back to a trailing --lookback-days window (default 200) ending yesterday,
-same as fetch_price_snapshots.py's default window.
+after that latest date through today (IST) -- via GDFL's GetHistory REST
+endpoint. Includes today's own EOD bar once it's published (if GDFL has
+nothing for today yet -- e.g. run before that day's close/vendor
+publish time -- the symbol is simply skipped as "no data" and picked up
+on the next run, same as any other not-yet-published day). A symbol with
+no rows yet in that table falls back to a trailing --lookback-days window
+(default 200) ending today, same as fetch_price_snapshots.py's default
+window.
 
 Unlike fetch_price_snapshots.py (which re-fetches a fixed trailing window
 for every symbol on every run), this only asks GDFL for the days actually
-missing per symbol, so a symbol that's already up to date through yesterday
+missing per symbol, so a symbol that's already up to date through today
 is skipped entirely (no API call).
 
 Same GetHistory REST endpoint, GDFL_ACCESS_KEY, and insertion logic as
@@ -19,7 +23,7 @@ same access key, same "only insert dates not already present" semantics),
 not duplicated here.
 
 --from-date overrides the per-symbol anchor: every symbol is fetched for the
-exact [--from-date, yesterday] window instead of [latest+1, yesterday],
+exact [--from-date, today] window instead of [latest+1, today],
 regardless of what that symbol's own latest stored date is -- dedup in
 insert_price_snapshots() means dates already present in that window are
 silently skipped, so this is safe to run even for symbols already partly
@@ -146,7 +150,7 @@ def run_incremental_update(
     is actually written to `price_snapshots`.
 
     `from_date_override`, when set, fetches every symbol's exact
-    [from_date_override, yesterday] window instead of [latest+1, yesterday]
+    [from_date_override, today] window instead of [latest+1, today]
     -- see module docstring.
     """
     owns_db = db is None
@@ -172,31 +176,31 @@ def run_incremental_update(
         summary["symbols_found"] = len(symbols)
 
         latest_by_symbol = latest_dates_by_symbol(db, model)
-        yesterday = (datetime.now(IST) - timedelta(days=1)).date()
+        today = datetime.now(IST).date()
 
         prefix = "[DRY RUN] " if dry_run else ""
-        logger.info("%sFound %s symbol(s); filling OHLCV gaps up to %s (today-1, IST)", prefix, len(symbols), yesterday)
+        logger.info("%sFound %s symbol(s); filling OHLCV gaps up to %s (today, IST)", prefix, len(symbols), today)
 
         for idx, sym in enumerate(symbols, start=1):
             latest = latest_by_symbol.get(sym.id)
             if from_date_override is not None:
                 from_date = from_date_override
             else:
-                from_date = latest + timedelta(days=1) if latest is not None else yesterday - timedelta(days=lookback_days)
+                from_date = latest + timedelta(days=1) if latest is not None else today - timedelta(days=lookback_days)
 
-            if from_date > yesterday:
+            if from_date > today:
                 logger.info("%s[%s/%s] %s already up to date (latest=%s)", prefix, idx, len(symbols), sym.symbol, latest)
                 summary["symbols_up_to_date"] += 1
                 continue
 
             logger.info(
                 "%s[%s/%s] %s: fetching %s -> %s (latest stored: %s)",
-                prefix, idx, len(symbols), sym.symbol, from_date, yesterday, latest,
+                prefix, idx, len(symbols), sym.symbol, from_date, today, latest,
             )
             sym_exchange = sym.exchange or exchange
-            ohlc_data = fetch_history_range(sym.symbol, sym_exchange, from_date, yesterday, api_key)
+            ohlc_data = fetch_history_range(sym.symbol, sym_exchange, from_date, today, api_key)
             if not ohlc_data:
-                logger.warning("%sSkipping %s, no data for %s -> %s", prefix, sym.symbol, from_date, yesterday)
+                logger.warning("%sSkipping %s, no data for %s -> %s", prefix, sym.symbol, from_date, today)
                 summary["symbols_skipped_no_data"] += 1
                 continue
 
@@ -230,7 +234,7 @@ def run_incremental_update(
 def main():
     parser = argparse.ArgumentParser(
         description="For every symbol, fetch OHLCV (GDFL GetHistory) from the day after its latest "
-        "price_snapshots row through yesterday (today-1, IST), and insert only the missing dates."
+        "price_snapshots row through today (IST), and insert only the missing dates."
     )
     parser.add_argument("--status", default="", help="Symbol.final_status filter (default: no filter, i.e. all symbols).")
     parser.add_argument(
@@ -261,8 +265,8 @@ def main():
     parser.add_argument(
         "--from-date",
         default=None,
-        help="YYYY-MM-DD. When set, every symbol is fetched for this exact [from-date, yesterday] "
-        "window instead of [latest+1, yesterday] -- see module docstring.",
+        help="YYYY-MM-DD. When set, every symbol is fetched for this exact [from-date, today] "
+        "window instead of [latest+1, today] -- see module docstring.",
     )
     parser.add_argument(
         "--server",
