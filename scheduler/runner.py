@@ -111,14 +111,22 @@ def run_due_jobs(now: _dt.datetime) -> None:
 
             logger.info("running %s...", job.job_key)
             started_at = _dt.datetime.now(IST)
+
+            # Claim the job (and commit) before running it. A job can take
+            # longer than the interval between cron ticks, so without this,
+            # the next tick's query above still sees last_run_date != today
+            # and launches a second, overlapping instance of the same job.
+            job.last_run_date = today
+            job.last_status = "running"
+            job.last_run_started_at = started_at
+            config_db.commit()
+
             status, summary, error_detail = _execute_job(job)
             finished_at = _dt.datetime.now(IST)
             summary_text = _format_summary(summary)
 
-            job.last_run_date = today
             job.last_status = status
             job.last_summary = summary_text
-            job.last_run_started_at = started_at
             job.last_run_finished_at = finished_at
 
             log_row = JobRunLog(
